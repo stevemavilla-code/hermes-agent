@@ -8,6 +8,8 @@ from threading import Barrier
 
 import pytest
 
+from persistence import SessionId
+from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import NewSession, SessionCountQuery, SessionQuery, SessionWindow
 from persistence.sqlite.conversation._store.local import POLICY_PREFIX, _cached_local_lineage_index
 from tests.persistence_sqlite.conftest import store_for
@@ -162,3 +164,32 @@ def test_concurrent_lists_keep_the_same_projection(store):
     with ThreadPoolExecutor(max_workers=6) as pool:
         for result in pool.map(read, range(6)):
             assert result == [{"head"}] * 5
+
+
+@pytest.fixture
+def orphan_store(backend, scope_a):
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession("owner", "cli"))
+    store.sessions.create(NewSession("stub", "gui"))
+    _write("UPDATE sessions SET end_reason='session_reset' WHERE id='owner'", scope=scope_a)
+    _write("INSERT INTO state_meta(key,value) VALUES(?,?)",
+           (POLICY_PREFIX + "owner", json.dumps({"session_id": "owner", "lineage": ["owner", "stub"]})), scope=scope_a)
+    return store
+
+
+def _end_segment(store, scope_a, sid, reason):
+    _write(f"UPDATE sessions SET end_reason='{reason}' WHERE id='{sid}'", scope=scope_a)
+
+
+def test_an_empty_reaped_orphan_head_is_superseded_not_the_real_segment(orphan_store, scope_a):
+    # CONTRACT: an empty reaped orphan is a stub — it leaves the listing and the count, and the segment before it stays the head.
+    _end_segment(orphan_store, scope_a, "stub", "ws_orphan_reap")
+    assert _listed(orphan_store) == ["owner"]
+    assert orphan_store.sessions.count_sessions(SessionCountQuery(exclude_children=True)) == 1
+
+
+def test_a_reaped_orphan_with_messages_stays_the_head(orphan_store, scope_a):
+    # CONTRACT: an orphan that holds a transcript is a real conversation and stays the head.
+    orphan_store.messages.append(SessionId("stub"), NewMessage(role="user", content="kept", timestamp=1700000000.0))
+    _end_segment(orphan_store, scope_a, "stub", "ws_orphan_reap")
+    assert _listed(orphan_store) == ["stub"]

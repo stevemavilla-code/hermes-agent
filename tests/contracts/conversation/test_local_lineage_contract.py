@@ -7,10 +7,12 @@ from __future__ import annotations
 
 from persistence import SessionId
 from persistence.authority.bindings import local_session_id
+from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import (
     END_REASON_COMPRESSION,
     END_REASON_SESSION_RESET,
     NewSession,
+    SessionCountQuery,
     SessionLineageKind,
     SessionOrder,
     SessionQuery,
@@ -208,3 +210,38 @@ def test_a_receipt_with_a_non_string_owner_maps_nothing(backend, scope_a):
     store.sessions.create(NewSession(session_id=SessionId("n-1"), source="cli"))
     store.runtime.seed_local_receipt("n-0", {"session_id": 7, "lineage": ["n-0", "n-1"]})
     assert _listed(store) == {"n-0": (None, ()), "n-1": (None, ())}
+
+
+def test_a_reaped_orphan_head_leaves_the_real_segment_listed(backend, scope_a):
+    # CONTRACT: a reaped orphan with no transcript is a stub, not a conversation — it leaves the listing and the count, and the segment before it stays the head carrying the full lineage.
+    store = backend.open(scope_a)
+    epoch = begin(store)
+    owner, binding = _local(store, epoch, "req-o")
+    _reset(store, epoch, owner, "o-1", binding)
+    _reset(store, epoch, "o-1", "o-stub", binding)  # the desktop's new segment; nothing was ever written to it
+    store.sessions.end(SessionId("o-stub"), "ws_orphan_reap")
+    assert _listed(store) == {"o-1": (None, (owner, "o-1", "o-stub"))}
+    assert store.sessions.count_sessions(SessionCountQuery(exclude_children=True)) == 1
+
+
+def test_a_reaped_orphan_with_a_transcript_stays_the_head(backend, scope_a):
+    # CONTRACT: an orphan that holds a transcript is a real conversation and stays the head.
+    store = backend.open(scope_a)
+    epoch = begin(store)
+    owner, binding = _local(store, epoch, "req-o")
+    _reset(store, epoch, owner, "o-1", binding)
+    _reset(store, epoch, "o-1", "o-stub", binding)
+    store.messages.append(SessionId("o-stub"), NewMessage(role="user", content="kept", timestamp=1700000000.0))
+    store.sessions.end(SessionId("o-stub"), "ws_orphan_reap")
+    assert _listed(store) == {"o-stub": (None, (owner, "o-1", "o-stub"))}
+
+
+def test_an_agent_closed_empty_stub_stays_the_head(backend, scope_a):
+    # CONTRACT: only an orphan reap demotes — a session the gateway closed with no messages is still listed as its own conversation.
+    store = backend.open(scope_a)
+    epoch = begin(store)
+    owner, binding = _local(store, epoch, "req-o")
+    _reset(store, epoch, owner, "o-1", binding)
+    _reset(store, epoch, "o-1", "o-stub", binding)
+    store.sessions.end(SessionId("o-stub"), "agent_close")
+    assert _listed(store) == {"o-stub": (None, (owner, "o-1", "o-stub"))}

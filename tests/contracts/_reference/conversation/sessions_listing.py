@@ -19,6 +19,7 @@ from persistence.conversation.sessions import (
     END_REASON_COMPRESSION,
     INTERNAL_LISTING_SOURCES,
     LOCAL_CHAT_PREFIX,
+    ORPHAN_REAP_END_REASONS,
     PREVIEW_MAX_CHARS,
     SKILL_SCAFFOLD_PREFIX,
     CronRunEntry,
@@ -232,6 +233,13 @@ class SessionListingMixin:
                     or not all(isinstance(sid, str) for sid in lineage)):
                 continue
             starts = [sid for i, sid in enumerate(lineage) if i == 0 or (table.get(lineage[i - 1]) or {}).get("end_reason") == "session_reset"]
+            # A reaped orphan with no transcript is a stub, not a conversation: while the latest
+            # segment is one, it must not supersede the segment that holds the messages.
+            while len(starts) > 1:
+                head_row = table.get(starts[-1]) or {}
+                if head_row.get("end_reason") not in ORPHAN_REAP_END_REASONS or self._message_count(scope, head_row) > 0:
+                    break
+                superseded.add(starts.pop())
             superseded.update(starts[:-1])
             heads[starts[-1]] = lineage
         return superseded, heads

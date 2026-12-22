@@ -105,10 +105,13 @@ __all__ = [
 
 # ── vocabulary ─────────────────────────────────────────────────────────────
 
-#: Accidental end reasons recovery treats as resumable; an intentional reset may overwrite them.
+#: End reasons recovery treats as resumable; an intentional reset may overwrite them.
 RECOVERABLE_END_REASONS: frozenset[str] = frozenset(
     {"agent_close", "ws_orphan_reap", "superseded_by_resume", "startup_orphan_reap"}
 )
+
+#: End reasons a viewer/startup orphan reap writes: the session was reaped as an orphan, not closed by its user.
+ORPHAN_REAP_END_REASONS: frozenset[str] = frozenset({"ws_orphan_reap", "startup_orphan_reap"})
 
 #: End stamps written by automatic cleanup; a writer that proves liveness may clear them.
 AUTOMATIC_END_REASONS: frozenset[str] = RECOVERABLE_END_REASONS | frozenset(
